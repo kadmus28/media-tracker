@@ -450,6 +450,7 @@
 
                 <button onclick="setCategoryFilter('shopping_list')" data-cat="shopping_list" class="cat-btn text-emerald-400 hover:text-emerald-300 px-3 py-1.5 rounded-lg text-sm font-medium transition flex items-center gap-1.5">
                     <i class="fa-solid fa-cart-shopping"></i> Comprar (Físico)
+                    <span id="priceAlertBadge" class="hidden ml-0.5 min-w-[18px] rounded-full bg-emerald-500 px-1.5 text-[10px] font-bold leading-[18px] text-white" title="Avisos de precio sin ver">0</span>
                 </button>
             </div>
 
@@ -478,6 +479,7 @@
             </div>
         </div>
 
+        <div id="pricePanel" class="hidden mb-6"></div>
         <div id="personFilterBar" class="hidden mb-5 mx-auto w-fit max-w-full"></div>
         <div id="bookshelfContainer" class="flex flex-col gap-8 md:gap-14"></div>
 
@@ -674,6 +676,32 @@
         </div>
     </div>
 
+    <!-- Modal Añadir desde enlace (seguimiento de precios) -->
+    <div id="linkModal" class="modal-sheet fixed inset-0 bg-black/80 backdrop-blur-md z-[55] flex items-center justify-center p-4 hidden">
+        <div class="bg-stone-900 text-stone-100 rounded-2xl max-w-2xl w-full p-5 sm:p-6 border border-emerald-800/60 shadow-2xl relative max-h-[92vh] overflow-y-auto">
+            <button onclick="closeLinkModal()" class="absolute top-3 right-3 text-stone-400 hover:text-white p-2" aria-label="Cerrar"><i class="fa-solid fa-xmark text-xl"></i></button>
+            <h2 id="linkModalTitle" class="text-lg font-bold mb-1 pr-8 text-emerald-200">Añadir desde enlace</h2>
+            <p id="linkModalHelp" class="text-xs text-stone-400 mb-3"></p>
+            <textarea id="linkUrls" rows="3" placeholder="https://www.elsetantanou.com/products/..." class="w-full bg-stone-950 border border-emerald-900/60 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"></textarea>
+            <div class="mt-2 flex items-center justify-between gap-2">
+                <span id="linkStatus" role="status" aria-live="polite" class="text-xs text-stone-300"></span>
+                <button id="linkReadBtn" type="button" onclick="readLinks()" class="min-h-[44px] shrink-0 rounded-lg bg-emerald-700 px-4 text-sm font-medium text-white hover:bg-emerald-600"><i class="fa-solid fa-magnifying-glass mr-1"></i> Leer</button>
+            </div>
+            <div id="linkResults" class="mt-4 space-y-2"></div>
+            <div class="mt-4 flex justify-end gap-3">
+                <button type="button" onclick="closeLinkModal()" class="px-4 py-2 bg-stone-800 hover:bg-stone-700 rounded-lg text-sm text-stone-300">Cancelar</button>
+                <button id="linkSaveBtn" type="button" onclick="saveLinks()" class="hidden px-4 py-2 bg-emerald-700 hover:bg-emerald-600 rounded-lg text-sm font-medium text-white">Guardar</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Aviso de bajadas de precio -->
+    <div id="priceToast" role="status" onclick="openShoppingFromToast()" class="hidden fixed z-40 left-1/2 -translate-x-1/2 items-center gap-3 rounded-full border border-emerald-500/70 bg-emerald-900/95 px-4 py-2 text-sm text-emerald-50 shadow-2xl cursor-pointer" style="top: calc(0.75rem + env(safe-area-inset-top));">
+        <i class="fa-solid fa-bell text-emerald-300"></i>
+        <span id="priceToastText">Avisos de precio</span>
+        <button onclick="closePriceToast(event)" class="-mr-1 p-1 text-emerald-200 hover:text-white" aria-label="Cerrar aviso"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+
     <!-- Modal Detalle -->
     <div id="detailModal" class="modal-sheet fixed inset-0 bg-black/80 backdrop-blur-md z-50 flex items-center justify-center p-4 hidden">
         <div class="bg-stone-900 text-stone-100 rounded-2xl max-w-5xl w-full p-6 border border-amber-800/60 shadow-2xl relative max-h-[92vh] overflow-y-auto">
@@ -821,8 +849,9 @@
                 if (!currentUser) {
                     closeModal();
                     closeDetailModal();
+                    closeLinkModal();
                 }
-                renderItems();
+                fetchPriceWatches().finally(renderItems);
             });
 
             await fetchItems();
@@ -980,7 +1009,7 @@
         }
 
         // --- Botón/gesto "atrás" del móvil: cierra la ventana abierta en vez de salir ---
-        const HISTORY_MODALS = ['detailModal', 'itemModal', 'authModal', 'importModal'];
+        const HISTORY_MODALS = ['detailModal', 'itemModal', 'authModal', 'importModal', 'linkModal'];
         let modalHistoryDepth = 0;
         let ignoreNextPop = false;
         function openModalCount() {
@@ -1010,10 +1039,11 @@
         });
 
         function closeTopModal() {
-            const order = ['importModal', 'authModal', 'itemModal', 'detailModal'];
+            const order = ['importModal', 'authModal', 'linkModal', 'itemModal', 'detailModal'];
             const open = order.find(id => !document.getElementById(id)?.classList.contains('hidden'));
             if (!open) return false;
             if (open === 'importModal') closeImportModal();
+            else if (open === 'linkModal') closeLinkModal();
             else if (open === 'authModal') closeAuthModal();
             else if (open === 'itemModal') closeModal();
             else closeDetailModal();
@@ -1070,6 +1100,7 @@
         async function fetchItems() {
             try {
                 items = await fetchAllMediaItems();
+                await fetchPriceWatches();
                 renderItems();
             } catch (err) { console.error('Error:', err.message); }
         }
@@ -1588,6 +1619,8 @@
             container.innerHTML = '';
             const statusFilter = document.getElementById('statusSelect').value;
             renderPersonFilterBar();
+            renderPricePanel();
+            updatePriceBadge();
 
             const filtered = items.filter(item => {
                 if (activePersonFilter) return activePersonFilter.itemIds.has(String(item.id));
@@ -1604,6 +1637,9 @@
                 } else if (currentCategoryFilter.startsWith('library_')) {
                     const subCat = currentCategoryFilter.replace('library_', '');
                     catMatch = item.in_library === true && item.category === subCat;
+                } else if (currentCategoryFilter === 'shopping_list') {
+                    // La lista de compra incluye también lo pendiente de ver/leer
+                    catMatch = item.to_buy === true;
                 } else {
                     if (isPending) return false;
 
@@ -1977,6 +2013,7 @@
                     ${isAudiovisual ? `<div id="tmdbDetailsPanel" class="mt-2"><p class="mt-4 text-sm text-stone-400"><i class="fa-solid fa-spinner fa-spin mr-2 text-amber-400"></i>Cargando ficha, reparto y plataformas…</p></div>` : `
                         <div class="mt-4 border-t border-amber-900/30 pt-4"><h3 class="mb-2 text-xs font-bold uppercase tracking-wider text-stone-400">Plataformas / edición</h3>${storedPlatformHTML(item)}</div>`}
                     ${item.review ? `<div class="mt-4 border-t border-amber-900/30 pt-4"><h3 class="mb-1 text-xs font-bold uppercase tracking-wider text-stone-400">Reseña / notas personales</h3><p class="max-h-40 overflow-y-auto whitespace-pre-line text-sm leading-relaxed text-stone-300">${escapeHTML(item.review)}</p></div>` : ''}
+                    ${currentUser ? '<div id="priceSection"></div>' : ''}
                     <div class="mt-5 flex items-center justify-between border-t border-amber-900/30 pt-3 text-xs text-stone-400">
                         <span>Estado: <strong class="text-amber-200">${statusLabel(item.status)}</strong></span>
                         ${item.in_library ? `<span class="font-semibold text-emerald-400"><i class="fa-solid fa-check-circle mr-1"></i> En Biblioteca Física</span>` : ''}
@@ -1985,6 +2022,7 @@
             detailContent.querySelector('[data-action="edit"]')?.addEventListener('click', () => editItem(item.id));
             detailContent.querySelector('[data-action="delete"]')?.addEventListener('click', () => deleteItem(item.id));
             document.getElementById('detailModal').classList.remove('hidden');
+            if (currentUser) renderPriceSection(item.id);
 
             if (isAudiovisual) {
                 getTmdbItemMetadata(item).then(metadata => renderTmdbDetail(item, metadata)).catch(error => {
@@ -2620,6 +2658,455 @@
                 document.getElementById('importCloseBtn').classList.remove('hidden');
                 document.getElementById('csvFileInput').value = '';
                 await fetchItems();
+            }
+        }
+
+        // ================= SEGUIMIENTO DE PRECIOS (lista "Comprar (Físico)") =================
+        // Tablas price_watches / price_history y Edge Function price-check (supabase/functions/price-check).
+        let priceWatches = [];
+        let linkModalState = { forItemId: null, products: [] };
+        const PRICE_CATEGORIES = [['movie', 'Película'], ['tv', 'Serie'], ['book', 'Libro'], ['comic', 'Cómic'], ['music', 'Música'], ['game', 'Videojuego'], ['boardgame', 'Juego de mesa']];
+
+        function formatEuros(value) {
+            if (value === null || value === undefined || value === '') return '—';
+            return Number(value).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });
+        }
+        function safeShopUrl(value) {
+            try { const u = new URL(String(value || '')); return /^https?:$/.test(u.protocol) ? u.href : '#'; } catch { return '#'; }
+        }
+        function keepaUrl(watch) {
+            return watch.asin ? `https://keepa.com/#!product/9-${encodeURIComponent(watch.asin)}` : `https://keepa.com/#!search/9-${encodeURIComponent(watch.ean || itemTitle(watch.item_id))}`;
+        }
+        function itemTitle(itemId) { return items.find(i => String(i.id) === String(itemId))?.title || ''; }
+        function availabilityBadge(watch) {
+            if (watch.manual) return '<span class="text-sky-300">Ver en Keepa</span>';
+            const text = watch.last_availability_text;
+            if (watch.last_availability === 'in_stock') return `<span class="text-emerald-400">${escapeHTML(text || 'Disponible')}</span>`;
+            if (watch.last_availability === 'out_of_stock') return `<span class="text-rose-300">${escapeHTML(text || 'Agotado')}</span>`;
+            return `<span class="text-stone-400">${escapeHTML(text || 'Sin dato')}</span>`;
+        }
+        function alertText(watch) {
+            const old = watch.alert_old_price !== null && watch.alert_old_price !== undefined ? ` (antes ${formatEuros(watch.alert_old_price)})` : '';
+            if (watch.alert === 'target') return `ha llegado a tu precio objetivo: ${formatEuros(watch.last_price)}${old}`;
+            if (watch.alert === 'drop') return `ha bajado a ${formatEuros(watch.last_price)}${old}`;
+            if (watch.alert === 'back_in_stock') return `vuelve a estar disponible a ${formatEuros(watch.last_price)}`;
+            return '';
+        }
+
+        async function fetchPriceWatches() {
+            if (!currentUser) { priceWatches = []; updatePriceBadge(); return; }
+            const { data, error } = await supabaseClient.from('price_watches').select('*').order('created_at', { ascending: true });
+            if (error) { console.warn('Seguimiento de precios no disponible:', error.message); priceWatches = []; }
+            else priceWatches = data || [];
+            updatePriceBadge();
+        }
+
+        function unseenAlerts() { return priceWatches.filter(w => w.alert && !w.alert_seen); }
+
+        function updatePriceBadge() {
+            const n = unseenAlerts().length;
+            const badge = document.getElementById('priceAlertBadge');
+            if (badge) { badge.textContent = n; badge.classList.toggle('hidden', n === 0); }
+            const toast = document.getElementById('priceToast');
+            if (toast) {
+                const show = n > 0 && currentCategoryFilter !== 'shopping_list' && !sessionStorage.getItem('mt-price-toast-closed');
+                toast.classList.toggle('hidden', !show);
+                toast.classList.toggle('flex', show);
+                const label = document.getElementById('priceToastText');
+                if (label) label.textContent = n === 1 ? '1 aviso de precio en tu lista de compra' : `${n} avisos de precio en tu lista de compra`;
+            }
+        }
+        function openShoppingFromToast() {
+            document.getElementById('priceToast').classList.add('hidden');
+            setCategoryFilter('shopping_list');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+        function closePriceToast(e) {
+            e?.stopPropagation();
+            sessionStorage.setItem('mt-price-toast-closed', '1');
+            updatePriceBadge();
+        }
+
+        async function priceFunction(payload) {
+            const { data } = await supabaseClient.auth.getSession();
+            const accessToken = data?.session?.access_token;
+            if (!accessToken) throw new Error('Inicia sesión para usar el seguimiento de precios.');
+            const res = await fetch(`${SUPABASE_URL}/functions/v1/price-check`, {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${accessToken}`, apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+                signal: AbortSignal.timeout(120000),
+            });
+            const body = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(body.error || `price-check respondió ${res.status}`);
+            return body;
+        }
+
+        // Mejor precio actual de un artículo entre todas sus tiendas
+        function bestWatch(list) {
+            return list.filter(w => w.last_price !== null && w.last_price !== undefined)
+                .sort((a, b) => Number(a.last_price) - Number(b.last_price))[0] || null;
+        }
+
+        function renderPricePanel() {
+            const panel = document.getElementById('pricePanel');
+            if (!panel) return;
+            const show = currentCategoryFilter === 'shopping_list' && !activePersonFilter;
+            panel.classList.toggle('hidden', !show);
+            if (!show) return;
+            if (!currentUser) {
+                panel.innerHTML = `<div class="rounded-xl border border-emerald-800/50 bg-stone-950/80 p-4 text-sm text-stone-300">Inicia sesión para ver y seguir los precios de tu lista de compra.</div>`;
+                return;
+            }
+            const alerts = unseenAlerts();
+            const byItem = new Map();
+            priceWatches.forEach(w => { if (!byItem.has(w.item_id)) byItem.set(w.item_id, []); byItem.get(w.item_id).push(w); });
+            const rows = items.filter(i => i.to_buy === true || byItem.has(i.id))
+                .map(item => ({ item, watches: byItem.get(item.id) || [] }))
+                .sort((a, b) => a.item.title.localeCompare(b.item.title, 'es'));
+
+            const alertHtml = alerts.length ? `
+                <div class="mb-3 rounded-lg border border-emerald-600/60 bg-emerald-950/70 p-3">
+                    <div class="mb-2 flex items-center justify-between gap-2">
+                        <h3 class="text-sm font-bold text-emerald-200"><i class="fa-solid fa-bell mr-1"></i> ${alerts.length === 1 ? 'Novedad' : 'Novedades'} de precio</h3>
+                        <button onclick="markPriceAlertsSeen()" class="min-h-[36px] rounded-lg bg-stone-800 px-3 text-xs text-stone-200 hover:bg-stone-700">Marcar como vistas</button>
+                    </div>
+                    <ul class="space-y-1.5 text-sm">${alerts.map(w => `
+                        <li><button onclick="openDetailModal('${escapeHTML(w.item_id)}')" class="text-left text-emerald-100 hover:underline"><strong>${escapeHTML(itemTitle(w.item_id))}</strong> en ${escapeHTML(w.shop)} ${escapeHTML(alertText(w))}</button></li>`).join('')}
+                    </ul>
+                </div>` : '';
+
+            const tableRows = rows.map(({ item, watches }) => {
+                const best = bestWatch(watches);
+                const hasAlert = watches.some(w => w.alert && !w.alert_seen);
+                const trend = best && best.previous_price !== null && best.previous_price !== undefined
+                    ? (Number(best.last_price) < Number(best.previous_price) ? '<i class="fa-solid fa-arrow-down text-emerald-400" title="Ha bajado"></i>' : Number(best.last_price) > Number(best.previous_price) ? '<i class="fa-solid fa-arrow-up text-rose-400" title="Ha subido"></i>' : '') : '';
+                const shopsLabel = watches.length ? watches.map(w => escapeHTML(w.shop)).filter((v, i, a) => a.indexOf(v) === i).join(', ') : '<span class="text-amber-400">Sin tienda</span>';
+                return `
+                    <button onclick="openDetailModal('${escapeHTML(item.id)}')" class="flex w-full items-center gap-3 border-b border-stone-800 px-2 py-2 text-left hover:bg-stone-800/60 ${hasAlert ? 'bg-emerald-950/40' : ''}">
+                        <img src="${escapeHTML(safeImageUrl(item.cover_url) || COVER_FALLBACK)}" alt="" loading="lazy" class="h-12 w-9 shrink-0 rounded object-cover" onerror="this.onerror=null;this.src=COVER_FALLBACK">
+                        <span class="min-w-0 flex-1">
+                            <span class="block truncate text-sm font-semibold text-amber-100">${hasAlert ? '<i class="fa-solid fa-bell mr-1 text-emerald-400"></i>' : ''}${escapeHTML(item.title)}</span>
+                            <span class="block truncate text-xs text-stone-400">${shopsLabel}${best ? ` · ${availabilityBadge(best)}` : ''}</span>
+                        </span>
+                        <span class="shrink-0 text-right">
+                            <span class="block text-base font-bold text-emerald-300">${best ? formatEuros(best.last_price) : '—'} ${trend}</span>
+                            ${best && best.lowest_price !== null && Number(best.lowest_price) < Number(best.last_price) ? `<span class="block text-[10px] text-stone-400">mín. ${formatEuros(best.lowest_price)}</span>` : ''}
+                        </span>
+                    </button>`;
+            }).join('');
+
+            const lastCheck = priceWatches.map(w => w.last_checked_at).filter(Boolean).sort().pop();
+            panel.innerHTML = `
+                <div class="rounded-xl border border-emerald-800/60 bg-stone-950/85 p-3 sm:p-4 shadow-xl">
+                    <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <h2 class="text-base font-bold text-emerald-200"><i class="fa-solid fa-tags mr-1"></i> Precios de tu lista de compra</h2>
+                            <p class="text-[11px] text-stone-400">Se revisan solos cada mañana${lastCheck ? ` · última revisión ${new Date(lastCheck).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' })}` : ''}</p>
+                        </div>
+                        <div class="flex gap-2">
+                            <button id="priceCheckAllBtn" onclick="checkPricesNow()" class="min-h-[44px] rounded-lg bg-stone-800 px-3 text-sm text-stone-200 hover:bg-stone-700" title="Revisar todos los precios ahora"><i class="fa-solid fa-rotate"></i><span class="hidden sm:inline ml-1">Revisar ahora</span></button>
+                            <button onclick="openLinkModal()" class="min-h-[44px] rounded-lg bg-emerald-700 px-3 text-sm font-medium text-white hover:bg-emerald-600"><i class="fa-solid fa-link mr-1"></i> Añadir desde enlace</button>
+                        </div>
+                    </div>
+                    ${alertHtml}
+                    ${rows.length ? `<div class="max-h-[420px] overflow-y-auto rounded-lg border border-stone-800">${tableRows}</div>`
+                        : '<p class="text-sm text-stone-400">Aún no sigues ningún precio. Pulsa «Añadir desde enlace» y pega el enlace de un producto (El Setanta Nou, Amazon, FNAC…).</p>'}
+                </div>`;
+        }
+
+        async function markPriceAlertsSeen(ids = null) {
+            const target = ids || unseenAlerts().map(w => w.id);
+            if (!target.length) return;
+            const { error } = await supabaseClient.from('price_watches').update({ alert_seen: true }).in('id', target);
+            if (error) return alert('No se pudieron marcar los avisos: ' + error.message);
+            priceWatches.forEach(w => { if (target.includes(w.id)) w.alert_seen = true; });
+            updatePriceBadge();
+            renderPricePanel();
+        }
+
+        async function checkPricesNow(watchIds = null, button = null) {
+            const btn = button || document.getElementById('priceCheckAllBtn');
+            const original = btn?.innerHTML;
+            if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Revisando…'; }
+            try {
+                const result = await priceFunction({ action: 'check', watch_ids: watchIds || undefined });
+                await fetchPriceWatches();
+                renderItems();
+                const failed = (result.results || []).filter(r => !r.ok).length;
+                if (failed) alert(`Se revisaron ${result.checked} precios; ${failed} no se pudieron leer. Mira el detalle de cada artículo.`);
+                if (activeDetailItemId) renderPriceSection(activeDetailItemId);
+            } catch (err) {
+                alert('No se pudieron revisar los precios: ' + err.message);
+            } finally {
+                if (btn && document.body.contains(btn)) { btn.disabled = false; btn.innerHTML = original; }
+            }
+        }
+
+        // ---------- Sección "Precios" en la ficha de detalle ----------
+        function sparkline(history) {
+            const pts = history.filter(h => h.price !== null).map(h => ({ t: new Date(h.checked_at).getTime(), p: Number(h.price) }));
+            if (pts.length < 2) return '';
+            const w = 160, hgt = 36, minT = pts[0].t, maxT = pts[pts.length - 1].t || minT + 1;
+            const minP = Math.min(...pts.map(x => x.p)), maxP = Math.max(...pts.map(x => x.p));
+            const x = t => ((t - minT) / Math.max(1, maxT - minT)) * (w - 4) + 2;
+            const y = p => maxP === minP ? hgt / 2 : hgt - 3 - ((p - minP) / (maxP - minP)) * (hgt - 6);
+            const d = pts.map((pt, i) => `${i ? 'L' : 'M'}${x(pt.t).toFixed(1)},${y(pt.p).toFixed(1)}`).join(' ');
+            return `<svg viewBox="0 0 ${w} ${hgt}" class="h-9 w-40" role="img" aria-label="Histórico de precio: de ${formatEuros(minP)} a ${formatEuros(maxP)}"><path d="${d}" fill="none" stroke="#34d399" stroke-width="2" stroke-linejoin="round"/></svg>`;
+        }
+
+        async function renderPriceSection(itemId) {
+            const box = document.getElementById('priceSection');
+            if (!box || !currentUser || String(activeDetailItemId) !== String(itemId)) return;
+            const item = items.find(i => String(i.id) === String(itemId));
+            const watches = priceWatches.filter(w => String(w.item_id) === String(itemId));
+            let historyByWatch = new Map();
+            if (watches.length) {
+                const res = await supabaseClient.from('price_history').select('watch_id, price, checked_at')
+                    .in('watch_id', watches.map(w => w.id)).order('checked_at', { ascending: true }).limit(1000);
+                (res.data || []).forEach(h => { if (!historyByWatch.has(h.watch_id)) historyByWatch.set(h.watch_id, []); historyByWatch.get(h.watch_id).push(h); });
+            }
+            if (String(activeDetailItemId) !== String(itemId)) return;
+            const rows = watches.map(w => `
+                <div class="rounded-lg border ${w.alert && !w.alert_seen ? 'border-emerald-600/70 bg-emerald-950/40' : 'border-stone-700 bg-stone-950/60'} p-3">
+                    <div class="flex flex-wrap items-start justify-between gap-2">
+                        <div class="min-w-0">
+                            <a href="${escapeHTML(safeShopUrl(w.url))}" target="_blank" rel="noopener noreferrer" class="font-semibold text-amber-100 hover:underline">${escapeHTML(w.shop)} <i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i></a>
+                            ${w.edition ? `<span class="ml-1 rounded bg-amber-900/60 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">${escapeHTML(w.edition)}</span>` : ''}
+                            <div class="mt-0.5 text-xs">${availabilityBadge(w)}</div>
+                            ${w.alert && !w.alert_seen ? `<div class="mt-1 text-xs font-semibold text-emerald-300"><i class="fa-solid fa-bell"></i> ${escapeHTML(alertText(w))}</div>` : ''}
+                            ${w.last_error && !w.manual ? `<div class="mt-1 text-[11px] text-amber-300/80"><i class="fa-solid fa-triangle-exclamation"></i> ${escapeHTML(w.last_error)}</div>` : ''}
+                        </div>
+                        <div class="text-right">
+                            ${w.manual ? `<a href="${escapeHTML(keepaUrl(w))}" target="_blank" rel="noopener noreferrer" class="inline-flex min-h-[36px] items-center rounded-lg bg-sky-800 px-3 text-xs font-medium text-white hover:bg-sky-700"><i class="fa-solid fa-chart-line mr-1"></i> Precio y alertas en Keepa</a>`
+                                : `<div class="text-xl font-bold text-emerald-300">${formatEuros(w.last_price)}</div>
+                                   <div class="text-[10px] text-stone-400">mínimo visto ${formatEuros(w.lowest_price)}</div>`}
+                        </div>
+                    </div>
+                    ${w.manual ? '' : `<div class="mt-2 flex flex-wrap items-center justify-between gap-2">
+                        ${sparkline(historyByWatch.get(w.id) || []) || '<span class="text-[11px] text-stone-500">El histórico aparecerá con las próximas revisiones.</span>'}
+                        <span class="text-[10px] text-stone-500">${w.last_checked_at ? 'Revisado ' + new Date(w.last_checked_at).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' }) : 'Sin revisar todavía'}</span>
+                    </div>`}
+                    <div class="mt-2 flex flex-wrap items-center gap-2 border-t border-stone-800 pt-2 text-xs">
+                        ${w.manual ? '' : `<label class="flex items-center gap-1 text-stone-300">Avísame a
+                            <input type="number" min="0" step="0.01" inputmode="decimal" value="${w.target_price ?? ''}" placeholder="€" data-target-for="${escapeHTML(w.id)}" class="w-20 rounded border border-stone-700 bg-stone-900 px-2 py-1 text-white"> €</label>
+                            <button data-save-target="${escapeHTML(w.id)}" class="min-h-[32px] rounded bg-stone-800 px-2 text-stone-200 hover:bg-stone-700">Guardar</button>
+                            <button data-check="${escapeHTML(w.id)}" class="min-h-[32px] rounded bg-stone-800 px-2 text-stone-200 hover:bg-stone-700" title="Revisar ahora"><i class="fa-solid fa-rotate"></i></button>`}
+                        ${w.alert && !w.alert_seen ? `<button data-seen="${escapeHTML(w.id)}" class="min-h-[32px] rounded bg-emerald-800 px-2 text-white hover:bg-emerald-700">Visto</button>` : ''}
+                        <button data-remove-watch="${escapeHTML(w.id)}" class="ml-auto min-h-[32px] rounded px-2 text-rose-300 hover:bg-rose-950" title="Dejar de seguir esta tienda"><i class="fa-solid fa-trash"></i></button>
+                    </div>
+                </div>`).join('');
+
+            box.innerHTML = `
+                <div class="mt-4 border-t border-amber-900/30 pt-4">
+                    <div class="mb-2 flex items-center justify-between gap-2">
+                        <h3 class="text-xs font-bold uppercase tracking-wider text-stone-400"><i class="fa-solid fa-tags mr-1 text-emerald-400"></i> Precios</h3>
+                        <button data-add-shop class="min-h-[36px] rounded-lg bg-emerald-800 px-3 text-xs font-medium text-white hover:bg-emerald-700"><i class="fa-solid fa-plus mr-1"></i> ${watches.length ? 'Otra tienda' : 'Seguir precio'}</button>
+                    </div>
+                    ${watches.length ? `<div class="grid gap-2 sm:grid-cols-2">${rows}</div>` : `<p class="text-xs text-stone-400">${item?.to_buy ? 'Está en tu lista de compra pero sin tienda. Añade un enlace para seguir su precio.' : 'Pega el enlace de una tienda para seguir su precio; se añadirá a tu lista de compra.'}</p>`}
+                </div>`;
+            box.querySelector('[data-add-shop]')?.addEventListener('click', () => openLinkModal(itemId));
+            box.querySelectorAll('[data-save-target]').forEach(b => b.addEventListener('click', () => saveTargetPrice(b.dataset.saveTarget)));
+            box.querySelectorAll('[data-check]').forEach(b => b.addEventListener('click', () => checkPricesNow([b.dataset.check], b)));
+            box.querySelectorAll('[data-seen]').forEach(b => b.addEventListener('click', async () => { await markPriceAlertsSeen([b.dataset.seen]); renderPriceSection(itemId); }));
+            box.querySelectorAll('[data-remove-watch]').forEach(b => b.addEventListener('click', () => removeWatch(b.dataset.removeWatch, itemId)));
+        }
+
+        async function saveTargetPrice(watchId) {
+            const input = document.querySelector(`[data-target-for="${CSS.escape(watchId)}"]`);
+            const raw = String(input?.value || '').replace(',', '.').trim();
+            const value = raw === '' ? null : Number(raw);
+            if (value !== null && !(value >= 0)) return alert('Escribe un precio válido, por ejemplo 9,99.');
+            const { error } = await supabaseClient.from('price_watches').update({ target_price: value }).eq('id', watchId);
+            if (error) return alert('No se pudo guardar: ' + error.message);
+            const w = priceWatches.find(x => x.id === watchId);
+            if (w) w.target_price = value;
+            input?.classList.add('border-emerald-500');
+        }
+
+        async function removeWatch(watchId, itemId) {
+            if (!confirm('¿Dejar de seguir el precio en esta tienda? Se borrará su histórico.')) return;
+            const { error } = await supabaseClient.from('price_watches').delete().eq('id', watchId);
+            if (error) return alert('No se pudo borrar: ' + error.message);
+            priceWatches = priceWatches.filter(w => w.id !== watchId);
+            updatePriceBadge();
+            renderItems();
+            renderPriceSection(itemId);
+        }
+
+        // ---------- Modal "Añadir desde enlace" ----------
+        function openLinkModal(forItemId = null) {
+            if (!currentUser) return openAuthModal();
+            linkModalState = { forItemId: forItemId ? String(forItemId) : null, products: [] };
+            const item = forItemId ? items.find(i => String(i.id) === String(forItemId)) : null;
+            document.getElementById('linkModalTitle').textContent = item ? `Seguir precio de «${item.title}»` : 'Añadir a la lista de compra desde enlace';
+            document.getElementById('linkModalHelp').textContent = item
+                ? 'Pega el enlace del producto en la tienda (El Setanta Nou, Amazon, FNAC, DVDGO…).'
+                : 'Pega uno o varios enlaces de producto, uno por línea. Se leerán el título, la imagen y el precio.';
+            document.getElementById('linkUrls').value = '';
+            document.getElementById('linkResults').innerHTML = '';
+            document.getElementById('linkSaveBtn').classList.add('hidden');
+            document.getElementById('linkStatus').textContent = '';
+            document.getElementById('linkModal').classList.remove('hidden');
+            setTimeout(() => document.getElementById('linkUrls').focus(), 50);
+        }
+        function closeLinkModal() { document.getElementById('linkModal').classList.add('hidden'); }
+
+        function guessCategory(product) {
+            const f = String(product.format || '') + ' ' + String(product.title || '');
+            if (/vinilo|\bcd\b|\blp\b|casete/i.test(f)) return 'music';
+            if (/serie|temporada|season/i.test(f)) return 'tv';
+            if (/libro|tapa dura|tapa blanda|isbn/i.test(f) || /casadellibro|todostuslibros/i.test(product.url)) return 'book';
+            return 'movie';
+        }
+
+        function matchCandidates(title) {
+            const key = normalizeMediaTitle(title);
+            if (!key) return [];
+            const words = key.split(' ').filter(w => w.length > 2);
+            return items.map(i => {
+                const k = normalizeMediaTitle(i.title);
+                let score = 0;
+                if (k === key) score = 100;
+                else if (k && (k.startsWith(key) || key.startsWith(k))) score = 60;
+                else if (words.length) score = Math.round(40 * words.filter(w => k.includes(w)).length / words.length);
+                return { item: i, score };
+            }).filter(x => x.score >= 30).sort((a, b) => b.score - a.score).slice(0, 6);
+        }
+
+        async function readLinks() {
+            const urls = document.getElementById('linkUrls').value.split(/\s+/).map(s => s.trim()).filter(s => /^https?:\/\//i.test(s));
+            if (!urls.length) return alert('Pega al menos un enlace que empiece por http.');
+            if (linkModalState.forItemId && urls.length > 1) urls.length = 1;
+            const btn = document.getElementById('linkReadBtn');
+            btn.disabled = true;
+            document.getElementById('linkStatus').innerHTML = `<i class="fa-solid fa-spinner fa-spin mr-1"></i> Leyendo ${urls.length === 1 ? 'el enlace' : `${urls.length} enlaces`}…`;
+            try {
+                const { products } = await priceFunction({ action: 'preview', urls: urls.slice(0, 25) });
+                linkModalState.products = products.map(p => ({ ...p, include: p.ok !== false }));
+                renderLinkResults();
+                document.getElementById('linkStatus').textContent = urls.length > 25 ? 'Solo se leen 25 enlaces a la vez.' : '';
+            } catch (err) {
+                document.getElementById('linkStatus').textContent = 'Error: ' + err.message;
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        function renderLinkResults() {
+            const box = document.getElementById('linkResults');
+            const fixed = linkModalState.forItemId;
+            box.innerHTML = linkModalState.products.map((p, idx) => {
+                if (p.ok === false) return `<div class="rounded-lg border border-rose-800/60 bg-rose-950/40 p-3 text-xs text-rose-200 break-all"><strong>No se pudo leer:</strong> ${escapeHTML(p.url)}<br>${escapeHTML(p.error || '')}</div>`;
+                const candidates = fixed ? [] : matchCandidates(p.title);
+                if (!fixed && p.matchId === undefined) p.matchId = candidates[0]?.score >= 60 ? String(candidates[0].item.id) : '';
+                if (!p.category) p.category = guessCategory(p);
+                const priceLine = p.manual
+                    ? '<span class="text-sky-300">Amazon: el precio lo seguirás en Keepa</span>'
+                    : `<span class="font-bold text-emerald-300">${formatEuros(p.price)}</span> · ${availabilityBadge({ last_availability: p.availability, last_availability_text: p.availability_text })}`;
+                return `
+                    <div class="rounded-lg border border-stone-700 bg-stone-950/70 p-3" data-idx="${idx}">
+                        <div class="flex gap-3">
+                            <label class="pt-1"><input type="checkbox" data-field="include" ${p.include ? 'checked' : ''} class="h-5 w-5 accent-emerald-600" aria-label="Incluir"></label>
+                            <img src="${escapeHTML(safeImageUrl(p.image) || COVER_FALLBACK)}" alt="" class="h-20 w-14 shrink-0 rounded object-cover" onerror="this.onerror=null;this.src=COVER_FALLBACK">
+                            <div class="min-w-0 flex-1 space-y-1.5">
+                                <div class="text-xs text-stone-400">${escapeHTML(p.shop)}${p.format ? ` · ${escapeHTML(p.format)}` : ''}${p.ean ? ` · EAN ${escapeHTML(p.ean)}` : ''}</div>
+                                <div class="text-sm">${priceLine}</div>
+                                ${fixed ? '' : `
+                                <select data-field="matchId" class="w-full rounded border border-stone-700 bg-stone-900 px-2 py-1.5 text-sm text-white">
+                                    <option value="">➕ Crear ficha nueva</option>
+                                    ${candidates.map(c => `<option value="${escapeHTML(c.item.id)}" ${String(c.item.id) === p.matchId ? 'selected' : ''}>Usar «${escapeHTML(c.item.title)}»${mediaYear(c.item.subtitle) ? ` (${mediaYear(c.item.subtitle)})` : ''}</option>`).join('')}
+                                </select>
+                                <div class="${p.matchId ? 'hidden' : ''} grid grid-cols-[1fr_auto] gap-2" data-new-fields>
+                                    <input data-field="title" value="${escapeHTML(p.title || '')}" placeholder="Título" class="min-w-0 rounded border border-stone-700 bg-stone-900 px-2 py-1.5 text-sm text-white">
+                                    <select data-field="category" class="rounded border border-stone-700 bg-stone-900 px-2 py-1.5 text-sm text-white">${PRICE_CATEGORIES.map(([v, l]) => `<option value="${v}" ${p.category === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+                                </div>`}
+                                ${p.manual ? '' : `<label class="flex items-center gap-1 text-xs text-stone-300">Avísame si baja de <input data-field="target" type="number" min="0" step="0.01" inputmode="decimal" placeholder="opcional" value="${p.target ?? ''}" class="w-24 rounded border border-stone-700 bg-stone-900 px-2 py-1 text-white"> €</label>`}
+                            </div>
+                        </div>
+                    </div>`;
+            }).join('');
+            box.querySelectorAll('[data-idx]').forEach(card => {
+                const p = linkModalState.products[Number(card.dataset.idx)];
+                card.querySelectorAll('[data-field]').forEach(el => el.addEventListener('change', () => {
+                    const f = el.dataset.field;
+                    p[f] = el.type === 'checkbox' ? el.checked : el.value;
+                    if (f === 'matchId') card.querySelector('[data-new-fields]')?.classList.toggle('hidden', Boolean(el.value));
+                }));
+            });
+            const any = linkModalState.products.some(p => p.ok !== false);
+            document.getElementById('linkSaveBtn').classList.toggle('hidden', !any);
+        }
+
+        async function saveLinks() {
+            const chosen = linkModalState.products.filter(p => p.ok !== false && p.include);
+            if (!chosen.length) return alert('No hay ningún enlace marcado para guardar.');
+            const missing = chosen.find(p => !linkModalState.forItemId && !p.matchId && !String(p.title || '').trim());
+            if (missing) return alert('Falta el título de un artículo (los de Amazon hay que escribirlo o elegir una ficha existente).');
+            const btn = document.getElementById('linkSaveBtn');
+            btn.disabled = true; btn.textContent = 'Guardando…';
+            let saved = 0;
+            try {
+                for (const p of chosen) {
+                    let itemId = linkModalState.forItemId || p.matchId || null;
+                    if (!itemId) {
+                        const { data, error } = await supabaseClient.from('media_items').insert([{
+                            category: p.category || 'movie',
+                            title: String(p.title).trim(),
+                            subtitle: '',
+                            platform: '',
+                            platform_logo: '',
+                            external_id: null,
+                            cover_url: safeImageUrl(p.image) || '',
+                            user_id: currentUser.id,
+                            status: 'planned',
+                            rating: 0,
+                            in_library: false,
+                            format: null,
+                            to_buy: true,
+                            review: '',
+                        }]).select('id').single();
+                        if (error) throw error;
+                        itemId = data.id;
+                    } else {
+                        const existing = items.find(i => String(i.id) === String(itemId));
+                        if (existing && existing.to_buy !== true) {
+                            const { error } = await supabaseClient.from('media_items').update({ to_buy: true }).eq('id', String(itemId));
+                            if (error) throw error;
+                        }
+                    }
+                    const target = p.target === undefined || p.target === '' ? null : Number(String(p.target).replace(',', '.'));
+                    const now = new Date().toISOString();
+                    const { data: watch, error: wErr } = await supabaseClient.from('price_watches').upsert({
+                        item_id: itemId,
+                        user_id: currentUser.id,
+                        shop: p.shop,
+                        url: p.url,
+                        asin: p.asin || null,
+                        ean: p.ean || null,
+                        edition: p.format || null,
+                        manual: Boolean(p.manual),
+                        target_price: Number.isFinite(target) ? target : null,
+                        last_price: p.price ?? null,
+                        lowest_price: p.price ?? null,
+                        last_availability: p.manual ? null : p.availability,
+                        last_availability_text: p.availability_text || null,
+                        last_checked_at: p.manual ? null : now,
+                    }, { onConflict: 'item_id,url' }).select('id').single();
+                    if (wErr) throw wErr;
+                    if (!p.manual && (p.price !== null || p.availability !== 'unknown')) {
+                        await supabaseClient.from('price_history').insert({ watch_id: watch.id, user_id: currentUser.id, price: p.price ?? null, availability: p.availability });
+                    }
+                    saved++;
+                }
+                closeLinkModal();
+                await fetchItems();
+                if (activeDetailItemId) renderPriceSection(activeDetailItemId);
+            } catch (err) {
+                alert(`Se guardaron ${saved} de ${chosen.length}. Error: ` + (err.message || 'comprueba la conexión.'));
+                await fetchItems();
+            } finally {
+                btn.disabled = false; btn.textContent = 'Guardar';
             }
         }
     </script>
