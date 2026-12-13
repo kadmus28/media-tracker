@@ -2668,6 +2668,8 @@
         // ================= SEGUIMIENTO DE PRECIOS (lista "Comprar (Físico)") =================
         // Tablas price_watches / price_history y Edge Function price-check (supabase/functions/price-check).
         let priceWatches = [];
+        let marketOffers = [];
+        let marketSearches = [];
         let linkModalState = { forItemId: null, products: [] };
         const PRICE_CATEGORIES = [['movie', 'Película'], ['tv', 'Serie'], ['book', 'Libro'], ['comic', 'Cómic'], ['music', 'Música'], ['game', 'Videojuego'], ['boardgame', 'Juego de mesa']];
 
@@ -2698,17 +2700,42 @@
         }
 
         async function fetchPriceWatches() {
-            if (!currentUser) { priceWatches = []; updatePriceBadge(); return; }
-            const { data, error } = await supabaseClient.from('price_watches').select('*').order('created_at', { ascending: true });
-            if (error) { console.warn('Seguimiento de precios no disponible:', error.message); priceWatches = []; }
-            else priceWatches = data || [];
+            if (!currentUser) { priceWatches = []; marketOffers = []; marketSearches = []; updatePriceBadge(); return; }
+            const [w, o, s] = await Promise.all([
+                supabaseClient.from('price_watches').select('*').order('created_at', { ascending: true }),
+                supabaseClient.from('market_offers').select('id,item_id,source,title,price,url,image,location,first_seen_at,alert_seen,alert_old_price,alert_at').eq('active', true).eq('hidden', false).order('price', { ascending: true }).limit(2000),
+                supabaseClient.from('market_searches').select('*'),
+            ]);
+            if (w.error) { console.warn('Seguimiento de precios no disponible:', w.error.message); priceWatches = []; }
+            else priceWatches = w.data || [];
+            marketOffers = o.error ? [] : (o.data || []);
+            marketSearches = s.error ? [] : (s.data || []);
             updatePriceBadge();
         }
 
         function unseenAlerts() { return priceWatches.filter(w => w.alert && !w.alert_seen); }
+        function unseenOffers() { return marketOffers.filter(o => !o.alert_seen); }
+        function offerAlertText(o) { return `${o.source}: «${o.title}» a ${formatEuros(o.price)}${o.location ? ` (${o.location})` : ''}${o.alert_old_price != null ? `, por debajo de ${formatEuros(o.alert_old_price)}` : ''}`; }
+        function searchQueryFor(item) { return marketSearches.find(s => String(s.item_id) === String(item.id))?.query || item.title; }
+        function searchLinks(item) {
+            const q = encodeURIComponent(searchQueryFor(item));
+            const links = [
+                ['Wallapop', `https://es.wallapop.com/app/search?keywords=${q}`],
+                ['Vinted', `https://www.vinted.es/catalog?search_text=${q}`],
+                ['eBay', `https://www.ebay.es/sch/i.html?_nkw=${q}`],
+                ['Todocolección', `https://www.todocoleccion.net/buscador?bu=${q}`],
+                ['Amazon', `https://www.amazon.es/s?k=${q}`],
+                ['El Setanta Nou', `https://www.elsetantanou.com/producto/listadobuscar?buscar=${q}`],
+                ['FNAC', `https://www.fnac.es/SearchResult/ResultList.aspx?Search=${q}`],
+                ['DVDGO', `https://www.dvdgo.com/buscar?q=${q}`],
+            ];
+            if (['book', 'comic'].includes(item.category)) links.push(['Casa del Libro', `https://www.casadellibro.com/?query=${q}`], ['IberLibro', `https://www.iberlibro.com/servlet/SearchResults?kn=${q}`]);
+            if (item.category === 'music') links.push(['Discogs', `https://www.discogs.com/search/?q=${q}&type=all`]);
+            return links;
+        }
 
         function updatePriceBadge() {
-            const n = unseenAlerts().length;
+            const n = unseenAlerts().length + unseenOffers().length;
             const badge = document.getElementById('priceAlertBadge');
             if (badge) { badge.textContent = n; badge.classList.toggle('hidden', n === 0); }
             const toast = document.getElementById('priceToast');
@@ -2763,41 +2790,55 @@
                 return;
             }
             const alerts = unseenAlerts();
+            const offerAlerts = unseenOffers();
             const byItem = new Map();
             priceWatches.forEach(w => { if (!byItem.has(w.item_id)) byItem.set(w.item_id, []); byItem.get(w.item_id).push(w); });
             const rows = items.filter(i => i.to_buy === true || byItem.has(i.id))
                 .map(item => ({ item, watches: byItem.get(item.id) || [] }))
                 .sort((a, b) => a.item.title.localeCompare(b.item.title, 'es'));
 
-            const alertHtml = alerts.length ? `
+            const totalAlerts = alerts.length + offerAlerts.length;
+            const alertHtml = totalAlerts ? `
                 <div class="mb-3 rounded-lg border border-emerald-600/60 bg-emerald-950/70 p-3">
                     <div class="mb-2 flex items-center justify-between gap-2">
-                        <h3 class="text-sm font-bold text-emerald-200"><i class="fa-solid fa-bell mr-1"></i> ${alerts.length === 1 ? 'Novedad' : 'Novedades'} de precio</h3>
+                        <h3 class="text-sm font-bold text-emerald-200"><i class="fa-solid fa-bell mr-1"></i> ${totalAlerts === 1 ? 'Novedad' : 'Novedades'} de precio</h3>
                         <button onclick="markPriceAlertsSeen()" class="min-h-[36px] rounded-lg bg-stone-800 px-3 text-xs text-stone-200 hover:bg-stone-700">Marcar como vistas</button>
                     </div>
                     <ul class="space-y-1.5 text-sm">${alerts.map(w => `
-                        <li><button onclick="openDetailModal('${escapeHTML(w.item_id)}')" class="text-left text-emerald-100 hover:underline"><strong>${escapeHTML(itemTitle(w.item_id))}</strong> en ${escapeHTML(w.shop)} ${escapeHTML(alertText(w))}</button></li>`).join('')}
+                        <li><button onclick="openDetailModal('${escapeHTML(w.item_id)}')" class="text-left text-emerald-100 hover:underline"><strong>${escapeHTML(itemTitle(w.item_id))}</strong> en ${escapeHTML(w.shop)} ${escapeHTML(alertText(w))}</button></li>`).join('')}${offerAlerts.map(o => `
+                        <li><a href="${escapeHTML(safeShopUrl(o.url))}" target="_blank" rel="noopener noreferrer" class="text-emerald-100 hover:underline"><strong>${escapeHTML(itemTitle(o.item_id))}</strong> · ${escapeHTML(offerAlertText(o))} <i class="fa-solid fa-arrow-up-right-from-square text-[10px]"></i></a></li>`).join('')}
                     </ul>
                 </div>` : '';
 
             const tableRows = rows.map(({ item, watches }) => {
                 const best = bestWatch(watches);
-                const hasAlert = watches.some(w => w.alert && !w.alert_seen);
-                const trend = best && best.previous_price !== null && best.previous_price !== undefined
-                    ? (Number(best.last_price) < Number(best.previous_price) ? '<i class="fa-solid fa-arrow-down text-emerald-400" title="Ha bajado"></i>' : Number(best.last_price) > Number(best.previous_price) ? '<i class="fa-solid fa-arrow-up text-rose-400" title="Ha subido"></i>' : '') : '';
-                const shopsLabel = watches.length ? watches.map(w => escapeHTML(w.shop)).filter((v, i, a) => a.indexOf(v) === i).join(', ') : '<span class="text-amber-400">Sin tienda</span>';
+                const offers = marketOffers.filter(o => String(o.item_id) === String(item.id));
+                const used = offers.filter(o => o.source !== 'El Setanta Nou');
+                const hasAlert = watches.some(w => w.alert && !w.alert_seen) || offers.some(o => !o.alert_seen);
+                const trendOf = w => w.previous_price != null && w.last_price != null
+                    ? (Number(w.last_price) < Number(w.previous_price) ? ' <i class="fa-solid fa-arrow-down text-emerald-400" title="Ha bajado"></i>' : Number(w.last_price) > Number(w.previous_price) ? ' <i class="fa-solid fa-arrow-up text-rose-400" title="Ha subido"></i>' : '') : '';
+                const chip = (href, label, price, sub, tone) => `
+                    <a href="${escapeHTML(safeShopUrl(href))}" target="_blank" rel="noopener noreferrer" class="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border ${tone} px-2.5 py-1 text-xs hover:brightness-125" title="Abrir en ${escapeHTML(label)}">
+                        <span class="font-semibold">${escapeHTML(label)}</span>
+                        ${price}
+                        ${sub ? `<span class="text-[10px] opacity-80">${sub}</span>` : ''}
+                        <i class="fa-solid fa-arrow-up-right-from-square text-[9px] opacity-70"></i>
+                    </a>`;
+                const shopChips = watches.map(w => w.manual
+                    ? chip(w.url, w.shop, '<span class="text-sky-300">comprar</span>', '', 'border-sky-800/70 bg-sky-950/50 text-sky-100') + `<a href="${escapeHTML(keepaUrl(w))}" target="_blank" rel="noopener noreferrer" class="inline-flex min-h-[36px] items-center rounded-lg border border-sky-800/50 px-2 text-[11px] text-sky-300 hover:bg-sky-950" title="Historial de precio en Keepa"><i class="fa-solid fa-chart-line"></i></a>`
+                    : chip(w.url, w.shop, `<span class="font-bold text-emerald-300">${formatEuros(w.last_price)}</span>${trendOf(w)}`, availabilityBadge(w), best && w.id === best.id ? 'border-emerald-600/70 bg-emerald-950/50 text-amber-50' : 'border-stone-700 bg-stone-900 text-amber-50')).join('');
+                const usedChip = used.length ? chip(used[0].url, used[0].source, `<span class="font-bold text-amber-300">${formatEuros(used[0].price)}</span>`, used.length > 1 ? `+${used.length - 1} anuncios` : 'segunda mano', 'border-amber-700/60 bg-amber-950/40 text-amber-50') : '';
                 return `
-                    <button onclick="openDetailModal('${escapeHTML(item.id)}')" class="flex w-full items-center gap-3 border-b border-stone-800 px-2 py-2 text-left hover:bg-stone-800/60 ${hasAlert ? 'bg-emerald-950/40' : ''}">
-                        <img src="${escapeHTML(safeImageUrl(item.cover_url) || COVER_FALLBACK)}" alt="" loading="lazy" class="h-12 w-9 shrink-0 rounded object-cover" onerror="this.onerror=null;this.src=COVER_FALLBACK">
-                        <span class="min-w-0 flex-1">
-                            <span class="block truncate text-sm font-semibold text-amber-100">${hasAlert ? '<i class="fa-solid fa-bell mr-1 text-emerald-400"></i>' : ''}${escapeHTML(item.title)}</span>
-                            <span class="block truncate text-xs text-stone-400">${shopsLabel}${best ? ` · ${availabilityBadge(best)}` : ''}</span>
-                        </span>
-                        <span class="shrink-0 text-right">
-                            <span class="block text-base font-bold text-emerald-300">${best ? formatEuros(best.last_price) : '—'} ${trend}</span>
-                            ${best && best.lowest_price !== null && Number(best.lowest_price) < Number(best.last_price) ? `<span class="block text-[10px] text-stone-400">mín. ${formatEuros(best.lowest_price)}</span>` : ''}
-                        </span>
-                    </button>`;
+                    <div class="border-b border-stone-800 px-2 py-2.5 ${hasAlert ? 'bg-emerald-950/40' : ''}">
+                        <button onclick="openDetailModal('${escapeHTML(item.id)}')" class="flex w-full items-center gap-3 text-left hover:opacity-90">
+                            <img src="${escapeHTML(safeImageUrl(item.cover_url) || COVER_FALLBACK)}" alt="" loading="lazy" class="h-12 w-9 shrink-0 rounded object-cover" onerror="this.onerror=null;this.src=COVER_FALLBACK">
+                            <span class="min-w-0 flex-1">
+                                <span class="block truncate text-sm font-semibold text-amber-100">${hasAlert ? '<i class="fa-solid fa-bell mr-1 text-emerald-400"></i>' : ''}${escapeHTML(item.title)}</span>
+                                <span class="block text-xs text-stone-400">${best ? `Mejor precio: <strong class="text-emerald-300">${formatEuros(best.last_price)}</strong> en ${escapeHTML(best.shop)}${best.lowest_price != null && Number(best.lowest_price) < Number(best.last_price) ? ` · mínimo visto ${formatEuros(best.lowest_price)}` : ''}` : (watches.length ? 'Precio en Keepa' : '<span class="text-amber-400">Sin tienda: ábrelo para añadir una</span>')}</span>
+                            </span>
+                        </button>
+                        ${shopChips || usedChip ? `<div class="mt-2 flex flex-wrap gap-1.5 pl-12">${shopChips}${usedChip}</div>` : ''}
+                    </div>`;
             }).join('');
 
             const lastCheck = priceWatches.map(w => w.last_checked_at).filter(Boolean).sort().pop();
@@ -2806,7 +2847,7 @@
                     <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
                         <div>
                             <h2 class="text-base font-bold text-emerald-200"><i class="fa-solid fa-tags mr-1"></i> Precios de tu lista de compra</h2>
-                            <p class="text-[11px] text-stone-400">Se revisan solos cada mañana${lastCheck ? ` · última revisión ${new Date(lastCheck).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' })}` : ''}</p>
+                            <p class="text-[11px] text-stone-400">Se revisan solos cada mañana, con búsqueda en Wallapop y el Setanta${lastCheck ? ` · última revisión ${new Date(lastCheck).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' })}` : ''}</p>
                         </div>
                         <div class="flex gap-2">
                             <button id="priceCheckAllBtn" onclick="checkPricesNow()" class="min-h-[44px] rounded-lg bg-stone-800 px-3 text-sm text-stone-200 hover:bg-stone-700" title="Revisar todos los precios ahora"><i class="fa-solid fa-rotate"></i><span class="hidden sm:inline ml-1">Revisar ahora</span></button>
@@ -2814,14 +2855,21 @@
                         </div>
                     </div>
                     ${alertHtml}
-                    ${rows.length ? `<div class="max-h-[420px] overflow-y-auto rounded-lg border border-stone-800">${tableRows}</div>`
+                    ${rows.length ? `<div class="max-h-[560px] overflow-y-auto rounded-lg border border-stone-800">${tableRows}</div>`
                         : '<p class="text-sm text-stone-400">Aún no sigues ningún precio. Pulsa «Añadir desde enlace» y pega el enlace de un producto (El Setanta Nou, Amazon, FNAC…).</p>'}
                 </div>`;
         }
 
         async function markPriceAlertsSeen(ids = null) {
+            if (!ids) {
+                const offerIds = unseenOffers().map(o => o.id);
+                if (offerIds.length) {
+                    const { error } = await supabaseClient.from('market_offers').update({ alert_seen: true }).in('id', offerIds);
+                    if (!error) marketOffers.forEach(o => { if (offerIds.includes(o.id)) o.alert_seen = true; });
+                }
+            }
             const target = ids || unseenAlerts().map(w => w.id);
-            if (!target.length) return;
+            if (!target.length) { updatePriceBadge(); renderPricePanel(); return; }
             const { error } = await supabaseClient.from('price_watches').update({ alert_seen: true }).in('id', target);
             if (error) return alert('No se pudieron marcar los avisos: ' + error.message);
             priceWatches.forEach(w => { if (target.includes(w.id)) w.alert_seen = true; });
@@ -2901,6 +2949,34 @@
                     </div>
                 </div>`).join('');
 
+            const offers = marketOffers.filter(o => String(o.item_id) === String(itemId));
+            const search = marketSearches.find(s => String(s.item_id) === String(itemId));
+            const offersHtml = `
+                <div class="mt-4">
+                    <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+                        <h4 class="text-xs font-bold uppercase tracking-wider text-stone-400"><i class="fa-solid fa-magnifying-glass-dollar mr-1 text-amber-400"></i> Segunda mano y otras ediciones</h4>
+                        <span class="text-[10px] text-stone-500">${search?.last_search_at ? 'Buscado ' + new Date(search.last_search_at).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' }) : 'Aún sin buscar'}</span>
+                    </div>
+                    <div class="mb-2 flex gap-2">
+                        <input id="marketQuery" value="${escapeHTML(searchQueryFor(item || { title: '' }))}" aria-label="Texto de búsqueda" class="min-w-0 flex-1 rounded border border-stone-700 bg-stone-900 px-2 py-1.5 text-sm text-white">
+                        <button data-market-search class="min-h-[36px] shrink-0 rounded-lg bg-amber-700 px-3 text-xs font-medium text-white hover:bg-amber-600"><i class="fa-solid fa-magnifying-glass mr-1"></i> Buscar ahora</button>
+                    </div>
+                    ${offers.length ? `<ul class="max-h-64 space-y-1 overflow-y-auto">${offers.map(o => `
+                        <li class="flex items-center gap-2 rounded border ${!o.alert_seen ? 'border-emerald-600/70 bg-emerald-950/40' : 'border-stone-800 bg-stone-950/60'} p-1.5">
+                            <img src="${escapeHTML(safeImageUrl(o.image) || COVER_FALLBACK)}" alt="" loading="lazy" class="h-10 w-10 shrink-0 rounded object-cover" onerror="this.onerror=null;this.src=COVER_FALLBACK">
+                            <a href="${escapeHTML(safeShopUrl(o.url))}" target="_blank" rel="noopener noreferrer" class="min-w-0 flex-1 hover:underline">
+                                <span class="block truncate text-xs text-amber-100">${escapeHTML(o.title)}</span>
+                                <span class="block text-[10px] text-stone-400">${escapeHTML(o.source)}${o.location ? ' · ' + escapeHTML(o.location) : ''}</span>
+                            </a>
+                            <span class="shrink-0 text-sm font-bold text-amber-300">${formatEuros(o.price)}</span>
+                            <button data-hide-offer="${escapeHTML(o.id)}" class="shrink-0 p-1.5 text-stone-500 hover:text-rose-300" title="No es lo que busco: ocultar"><i class="fa-solid fa-eye-slash text-xs"></i></button>
+                        </li>`).join('')}</ul>` : `<p class="text-xs text-stone-500">${search?.last_search_at ? 'No hay anuncios que encajen ahora mismo.' : 'Pulsa «Buscar ahora» o espera a la revisión de mañana.'}${search?.last_error ? ' (' + escapeHTML(search.last_error) + ')' : ''}</p>`}
+                    <div class="mt-3">
+                        <p class="mb-1.5 text-[11px] text-stone-400">Buscar también en:</p>
+                        <div class="flex flex-wrap gap-1.5">${item ? searchLinks(item).map(([n, u]) => `<a href="${escapeHTML(u)}" target="_blank" rel="noopener noreferrer" class="inline-flex min-h-[32px] items-center rounded-lg border border-stone-700 bg-stone-900 px-2.5 text-xs text-stone-200 hover:border-amber-600">${escapeHTML(n)}</a>`).join('') : ''}</div>
+                    </div>
+                </div>`;
+
             box.innerHTML = `
                 <div class="mt-4 border-t border-amber-900/30 pt-4">
                     <div class="mb-2 flex items-center justify-between gap-2">
@@ -2908,8 +2984,11 @@
                         <button data-add-shop class="min-h-[36px] rounded-lg bg-emerald-800 px-3 text-xs font-medium text-white hover:bg-emerald-700"><i class="fa-solid fa-plus mr-1"></i> ${watches.length ? 'Otra tienda' : 'Seguir precio'}</button>
                     </div>
                     ${watches.length ? `<div class="grid gap-2 sm:grid-cols-2">${rows}</div>` : `<p class="text-xs text-stone-400">${item?.to_buy ? 'Está en tu lista de compra pero sin tienda. Añade un enlace para seguir su precio.' : 'Pega el enlace de una tienda para seguir su precio; se añadirá a tu lista de compra.'}</p>`}
+                    ${offersHtml}
                 </div>`;
             box.querySelector('[data-add-shop]')?.addEventListener('click', () => openLinkModal(itemId));
+            box.querySelector('[data-market-search]')?.addEventListener('click', (e) => runMarketSearch(itemId, e.currentTarget));
+            box.querySelectorAll('[data-hide-offer]').forEach(b => b.addEventListener('click', () => hideOffer(b.dataset.hideOffer, itemId)));
             box.querySelectorAll('[data-save-target]').forEach(b => b.addEventListener('click', () => saveTargetPrice(b.dataset.saveTarget)));
             box.querySelectorAll('[data-check]').forEach(b => b.addEventListener('click', () => checkPricesNow([b.dataset.check], b)));
             box.querySelectorAll('[data-seen]').forEach(b => b.addEventListener('click', async () => { await markPriceAlertsSeen([b.dataset.seen]); renderPriceSection(itemId); }));
@@ -2935,6 +3014,40 @@
             priceWatches = priceWatches.filter(w => w.id !== watchId);
             updatePriceBadge();
             renderItems();
+            renderPriceSection(itemId);
+        }
+
+        async function runMarketSearch(itemId, btn) {
+            const item = items.find(i => String(i.id) === String(itemId));
+            const query = String(document.getElementById('marketQuery')?.value || '').trim();
+            const original = btn?.innerHTML;
+            if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Buscando…'; }
+            try {
+                if (!item?.to_buy) {
+                    const { error } = await supabaseClient.from('media_items').update({ to_buy: true }).eq('id', String(itemId));
+                    if (error) throw error;
+                    if (item) item.to_buy = true;
+                }
+                const custom = query && query !== item?.title ? query : null;
+                const { error: sErr } = await supabaseClient.from('market_searches').upsert({ item_id: itemId, user_id: currentUser.id, query: custom }, { onConflict: 'item_id' });
+                if (sErr) throw sErr;
+                await priceFunction({ action: 'search', item_id: itemId });
+                await fetchPriceWatches();
+                renderItems();
+                renderPriceSection(itemId);
+            } catch (err) {
+                alert('No se pudo buscar: ' + err.message);
+            } finally {
+                if (btn && document.body.contains(btn)) { btn.disabled = false; btn.innerHTML = original; }
+            }
+        }
+
+        async function hideOffer(offerId, itemId) {
+            const { error } = await supabaseClient.from('market_offers').update({ hidden: true, alert_seen: true }).eq('id', offerId);
+            if (error) return alert('No se pudo ocultar: ' + error.message);
+            marketOffers = marketOffers.filter(o => o.id !== offerId);
+            updatePriceBadge();
+            renderPricePanel();
             renderPriceSection(itemId);
         }
 
