@@ -364,9 +364,13 @@ function fitsItem(title: string, category: string, editions: Set<string>): boole
   if (!["book", "comic"].includes(category) && /\b(libro|novela|comic)\b/.test(t)) return false;
   if (category !== "music" && /\b(banda sonora|soundtrack|vinilo)\b/.test(t)) return false;
   if (!editions.size) return true;
+  // Formato estricto: el anuncio tiene que decir que es el mismo formato que sigues
   const f = formatsIn(title);
-  return !f.size || [...f].some((x) => editions.has(x));
+  if (!f.size || ![...f].some((x) => editions.has(x))) return false;
+  if (f.has("4k") && !editions.has("4k")) return false; // un 4K no es la edición en Blu-ray
+  return true;
 }
+const FORMAT_WORD: Record<string, string> = { bluray: "blu-ray", "4k": "4k", dvd: "dvd", vhs: "vhs", laserdisc: "laserdisc" };
 
 async function wallapopSearch(query: string): Promise<Offer[]> {
   const url = `https://api.wallapop.com/api/v3/search?keywords=${encodeURIComponent(query)}&source=search_box&latitude=40.4168&longitude=-3.7038&order_by=most_relevance`;
@@ -419,11 +423,14 @@ async function searchItem(db: SupabaseClient, item: any, search: any, watches: a
   const query = String(search?.query || String(item.title || "").replace(/\s*\([^)]*\)\s*/g, " ") || item.title || "").replace(/\s+/g, " ").trim();
   const words = keyWords(query);
   const editions = new Set<string>(watches.flatMap((w) => [...formatsIn(String(w.edition || ""))]));
+  // Si sigues un formato, se busca con él (p. ej. "ulises 31 dvd"), salvo que ya lo lleve tu texto
+  const fmtWord = [...editions].map((e) => FORMAT_WORD[e]).find(Boolean);
+  const searchText = fmtWord && !formatsIn(query).size ? `${query} ${fmtWord}` : query;
   const found: Offer[] = [];
   const errors: string[] = [];
   for (const [name, fn] of [["Wallapop", wallapopSearch], ["El Setanta Nou", setantaSearch]] as const) {
     try {
-      found.push(...(await fn(query)).filter((o) => o.price !== null && relevant(o.title, words) && fitsItem(o.title, item.category, editions)));
+      found.push(...(await fn(searchText)).filter((o) => o.price !== null && relevant(o.title, words) && fitsItem(o.title, item.category, editions)));
     } catch (e) {
       errors.push(`${name}: ${e instanceof Error ? e.message : String(e)}`);
     }

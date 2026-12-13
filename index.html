@@ -284,6 +284,9 @@
                         <button onclick="configureRawgApiKey()" class="w-full text-left px-4 py-2.5 text-xs text-amber-100 hover:bg-amber-900/50 flex items-center gap-2.5 transition">
                             <i class="fa-solid fa-key text-amber-400 w-4 text-sm"></i> Configurar búsqueda de videojuegos
                         </button>
+                        <button onclick="openSendHelp()" class="w-full text-left px-4 py-2.5 text-xs text-amber-100 hover:bg-amber-900/50 flex items-center gap-2.5 transition">
+                            <i class="fa-solid fa-share-from-square text-emerald-400 w-4 text-sm"></i> Enviar a mi lista desde otras webs
+                        </button>
                         <button id="installAppButton" onclick="installApp()" class="hidden w-full text-left px-4 py-2.5 text-xs text-amber-100 hover:bg-amber-900/50 items-center gap-2.5 transition">
                             <i class="fa-solid fa-download text-amber-400 w-4 text-sm"></i> Instalar app
                         </button>
@@ -697,6 +700,26 @@
         </div>
     </div>
 
+    <!-- Ayuda: Enviar a mi lista de la compra -->
+    <div id="sendHelpModal" class="modal-sheet fixed inset-0 bg-black/80 backdrop-blur-md z-[60] flex items-center justify-center p-4 hidden">
+        <div class="bg-stone-900 text-stone-100 rounded-2xl max-w-lg w-full p-6 border border-emerald-800/60 shadow-2xl relative max-h-[92vh] overflow-y-auto">
+            <button onclick="closeSendHelp()" class="absolute top-3 right-3 text-stone-400 hover:text-white p-2" aria-label="Cerrar"><i class="fa-solid fa-xmark text-xl"></i></button>
+            <h2 class="text-lg font-bold mb-3 pr-8 text-emerald-200"><i class="fa-solid fa-share-from-square mr-1"></i> Enviar a mi lista de la compra</h2>
+            <h3 class="text-sm font-semibold text-amber-200 mb-1"><i class="fa-brands fa-android mr-1"></i> Móvil Android</h3>
+            <p class="text-sm text-stone-300 mb-4">Instala Media Tracker (menú ☰ → Instalar app). Después, en cualquier tienda pulsa <strong>Compartir</strong> y elige <strong>Media Tracker</strong>: se abre con el producto leído, listo para guardar.</p>
+            <h3 class="text-sm font-semibold text-amber-200 mb-1"><i class="fa-solid fa-desktop mr-1"></i> Ordenador</h3>
+            <p class="text-sm text-stone-300 mb-2">Arrastra este botón a tu barra de marcadores. Cuando estés en un producto, púlsalo:</p>
+            <p class="mb-4"><a id="sendHelpBookmarklet" href="#" onclick="event.preventDefault(); alert('Arrástralo a la barra de marcadores en lugar de pulsarlo aquí.')" class="inline-flex min-h-[44px] items-center rounded-lg bg-emerald-700 px-4 text-sm font-semibold text-white">➕ A mi lista</a></p>
+            <h3 class="text-sm font-semibold text-amber-200 mb-1"><i class="fa-brands fa-apple mr-1"></i> iPhone / iPad (Safari)</h3>
+            <p class="text-sm text-stone-300 mb-2">Guarda cualquier página como favorito, edítalo, cámbiale el nombre a «A mi lista» y pega este código como dirección. Luego, en un producto, abre Favoritos y tócalo.</p>
+            <div class="flex gap-2">
+                <input id="sendHelpCode" readonly class="min-w-0 flex-1 rounded border border-stone-700 bg-stone-950 px-2 py-1.5 text-xs text-stone-300" aria-label="Código del botón">
+                <button onclick="copyBookmarklet()" class="min-h-[40px] shrink-0 rounded-lg bg-stone-800 px-3 text-xs text-white hover:bg-stone-700">Copiar</button>
+            </div>
+            <p id="sendHelpCopied" class="hidden mt-1 text-xs text-emerald-300">Copiado.</p>
+        </div>
+    </div>
+
     <!-- Aviso de bajadas de precio -->
     <div id="priceToast" role="status" onclick="openShoppingFromToast()" class="hidden fixed z-40 left-1/2 -translate-x-1/2 items-center gap-3 rounded-full border border-emerald-500/70 bg-emerald-900/95 px-4 py-2 text-sm text-emerald-50 shadow-2xl cursor-pointer" style="top: calc(0.75rem + env(safe-area-inset-top));">
         <i class="fa-solid fa-bell text-emerald-300"></i>
@@ -854,9 +877,48 @@
                     closeLinkModal();
                 }
                 fetchPriceWatches().finally(renderItems);
+                if (currentUser) handleIncomingShare();
             });
 
             await fetchItems();
+            handleIncomingShare();
+        }
+
+        // «Enviar a mi lista de la compra»: llega un enlace desde el menú Compartir del móvil
+        // (app instalada, share_target del manifest) o desde el botón de marcadores (?add=...)
+        function handleIncomingShare() {
+            const params = new URLSearchParams(location.search);
+            const raw = [params.get('add'), params.get('share_url'), params.get('share_text'), params.get('share_title')].filter(Boolean).join(' ');
+            if (raw) {
+                const url = (raw.match(/https?:\/\/[^\s"'<>]+/) || [])[0];
+                history.replaceState(null, '', location.pathname);
+                if (url) sessionStorage.setItem('mt-pending-share', url);
+                else alert('No he encontrado ningún enlace en lo que has compartido.');
+            }
+            const pending = sessionStorage.getItem('mt-pending-share');
+            if (!pending) return;
+            if (!currentUser) return openAuthModal(); // al iniciar sesión se retoma
+            sessionStorage.removeItem('mt-pending-share');
+            setCategoryFilter('shopping_list');
+            openLinkModal();
+            document.getElementById('linkUrls').value = pending;
+            readLinks();
+        }
+
+        function bookmarkletCode() {
+            const app = location.origin + location.pathname;
+            return `javascript:(()=>{location.href='${app}?add='+encodeURIComponent(location.href)})()`;
+        }
+        function openSendHelp() {
+            document.getElementById('topDropdownMenu')?.classList.add('hidden');
+            document.getElementById('sendHelpBookmarklet').href = bookmarkletCode();
+            document.getElementById('sendHelpCode').value = bookmarkletCode();
+            document.getElementById('sendHelpModal').classList.remove('hidden');
+        }
+        function closeSendHelp() { document.getElementById('sendHelpModal').classList.add('hidden'); }
+        async function copyBookmarklet() {
+            try { await navigator.clipboard.writeText(bookmarkletCode()); document.getElementById('sendHelpCopied').classList.remove('hidden'); }
+            catch { document.getElementById('sendHelpCode').select(); }
         }
 
         function updateAuthControls() {
@@ -1011,7 +1073,7 @@
         }
 
         // --- Botón/gesto "atrás" del móvil: cierra la ventana abierta en vez de salir ---
-        const HISTORY_MODALS = ['detailModal', 'itemModal', 'authModal', 'importModal', 'linkModal'];
+        const HISTORY_MODALS = ['detailModal', 'itemModal', 'authModal', 'importModal', 'linkModal', 'sendHelpModal'];
         let modalHistoryDepth = 0;
         let ignoreNextPop = false;
         function openModalCount() {
@@ -1041,11 +1103,12 @@
         });
 
         function closeTopModal() {
-            const order = ['importModal', 'authModal', 'linkModal', 'itemModal', 'detailModal'];
+            const order = ['importModal', 'sendHelpModal', 'authModal', 'linkModal', 'itemModal', 'detailModal'];
             const open = order.find(id => !document.getElementById(id)?.classList.contains('hidden'));
             if (!open) return false;
             if (open === 'importModal') closeImportModal();
             else if (open === 'linkModal') closeLinkModal();
+            else if (open === 'sendHelpModal') closeSendHelp();
             else if (open === 'authModal') closeAuthModal();
             else if (open === 'itemModal') closeModal();
             else closeDetailModal();
@@ -2717,8 +2780,15 @@
         function unseenOffers() { return marketOffers.filter(o => !o.alert_seen); }
         function offerAlertText(o) { return `${o.source}: «${o.title}» a ${formatEuros(o.price)}${o.location ? ` (${o.location})` : ''}${o.alert_old_price != null ? `, por debajo de ${formatEuros(o.alert_old_price)}` : ''}`; }
         function searchQueryFor(item) { return marketSearches.find(s => String(s.item_id) === String(item.id))?.query || String(item.title || '').replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim() || item.title; }
+        // Formato que sigues para ese artículo (Blu-ray, DVD…), para buscar siempre en el mismo
+        function trackedFormat(item) {
+            const ed = priceWatches.filter(w => String(w.item_id) === String(item.id) && w.edition).map(w => w.edition)[0] || '';
+            return /4k|uhd/i.test(ed) ? '4K' : /blu/i.test(ed) ? 'Blu-ray' : /dvd/i.test(ed) ? 'DVD' : /vhs/i.test(ed) ? 'VHS' : /laserdisc/i.test(ed) ? 'Laserdisc' : '';
+        }
         function searchLinks(item) {
-            const q = encodeURIComponent(searchQueryFor(item));
+            const base = searchQueryFor(item);
+            const fmt = trackedFormat(item);
+            const q = encodeURIComponent(fmt && !/blu.?ray|dvd|4k|uhd|vhs|laserdisc/i.test(base) ? `${base} ${fmt}` : base);
             const links = [
                 ['Wallapop', `https://es.wallapop.com/app/search?keywords=${q}`],
                 ['Vinted', `https://www.vinted.es/catalog?search_text=${q}`],
