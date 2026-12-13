@@ -349,6 +349,25 @@ function relevant(title: string, words: string[]): boolean {
   return words.length > 0 && words.every((w) => t.includes(" " + w + " ") || (w.length > 4 && t.includes(w)));
 }
 
+const FORMATS: [string, RegExp][] = [
+  ["vhs", /\bvhs\b/], ["dvd", /\bdvd\b/], ["bluray", /\bblu ?ray\b|\bbd\b/], ["4k", /\b4k\b|\buhd\b/], ["laserdisc", /\blaser ?disc\b/],
+];
+function formatsIn(text: string): Set<string> {
+  const t = normalize(text);
+  return new Set(FORMATS.filter(([, re]) => re.test(t)).map(([k]) => k));
+}
+// Descarta merchandising y, si sigues una edición concreta, los anuncios que dicen ser de otro formato
+function fitsItem(title: string, category: string, editions: Set<string>): boolean {
+  const t = normalize(title);
+  const junk = /\b(poster|cartel|camiseta|figura|funko|llavero|taza|guion|press ?book|lobby)\b/;
+  if (junk.test(t)) return false;
+  if (!["book", "comic"].includes(category) && /\b(libro|novela|comic)\b/.test(t)) return false;
+  if (category !== "music" && /\b(banda sonora|soundtrack|vinilo)\b/.test(t)) return false;
+  if (!editions.size) return true;
+  const f = formatsIn(title);
+  return !f.size || [...f].some((x) => editions.has(x));
+}
+
 async function wallapopSearch(query: string): Promise<Offer[]> {
   const url = `https://api.wallapop.com/api/v3/search?keywords=${encodeURIComponent(query)}&source=search_box&latitude=40.4168&longitude=-3.7038&order_by=most_relevance`;
   const res = await fetch(url, {
@@ -398,11 +417,12 @@ async function setantaSearch(query: string): Promise<Offer[]> {
 async function searchItem(db: SupabaseClient, item: any, search: any, watches: any[]) {
   const query = String(search?.query || item.title || "").trim();
   const words = keyWords(query);
+  const editions = new Set<string>(watches.flatMap((w) => [...formatsIn(String(w.edition || ""))]));
   const found: Offer[] = [];
   const errors: string[] = [];
   for (const [name, fn] of [["Wallapop", wallapopSearch], ["El Setanta Nou", setantaSearch]] as const) {
     try {
-      found.push(...(await fn(query)).filter((o) => o.price !== null && relevant(o.title, words)));
+      found.push(...(await fn(query)).filter((o) => o.price !== null && relevant(o.title, words) && fitsItem(o.title, item.category, editions)));
     } catch (e) {
       errors.push(`${name}: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -444,7 +464,7 @@ async function searchItem(db: SupabaseClient, item: any, search: any, watches: a
 }
 
 async function runSearches(db: SupabaseClient, userId: string | null, itemIds: string[] | null, deadline: number) {
-  let q = db.from("media_items").select("id, user_id, title").eq("to_buy", true);
+  let q = db.from("media_items").select("id, user_id, title, category").eq("to_buy", true);
   if (userId) q = q.eq("user_id", userId);
   if (itemIds?.length) q = q.in("id", itemIds.slice(0, 20));
   const { data: items, error } = await q.limit(500);
@@ -452,7 +472,7 @@ async function runSearches(db: SupabaseClient, userId: string | null, itemIds: s
   const ids = (items || []).map((i: any) => i.id);
   if (!ids.length) return [];
   const { data: searches } = await db.from("market_searches").select("*").in("item_id", ids);
-  const { data: watches } = await db.from("price_watches").select("item_id, url, last_price, target_price").in("item_id", ids);
+  const { data: watches } = await db.from("price_watches").select("item_id, url, last_price, target_price, edition").in("item_id", ids);
   const sMap = new Map((searches || []).map((s: any) => [s.item_id, s]));
   const ordered = [...(items || [])]
     .filter((i: any) => sMap.get(i.id)?.enabled !== false)
