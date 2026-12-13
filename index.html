@@ -2716,7 +2716,7 @@
         function unseenAlerts() { return priceWatches.filter(w => w.alert && !w.alert_seen); }
         function unseenOffers() { return marketOffers.filter(o => !o.alert_seen); }
         function offerAlertText(o) { return `${o.source}: «${o.title}» a ${formatEuros(o.price)}${o.location ? ` (${o.location})` : ''}${o.alert_old_price != null ? `, por debajo de ${formatEuros(o.alert_old_price)}` : ''}`; }
-        function searchQueryFor(item) { return marketSearches.find(s => String(s.item_id) === String(item.id))?.query || item.title; }
+        function searchQueryFor(item) { return marketSearches.find(s => String(s.item_id) === String(item.id))?.query || String(item.title || '').replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim() || item.title; }
         function searchLinks(item) {
             const q = encodeURIComponent(searchQueryFor(item));
             const links = [
@@ -3028,7 +3028,7 @@
                     if (error) throw error;
                     if (item) item.to_buy = true;
                 }
-                const custom = query && query !== item?.title ? query : null;
+                const custom = query && query !== searchQueryFor({ ...item, id: '__none__' }) ? query : null;
                 const { error: sErr } = await supabaseClient.from('market_searches').upsert({ item_id: itemId, user_id: currentUser.id, query: custom }, { onConflict: 'item_id' });
                 if (sErr) throw sErr;
                 await priceFunction({ action: 'search', item_id: itemId });

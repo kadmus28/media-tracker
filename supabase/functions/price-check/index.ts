@@ -415,7 +415,8 @@ async function setantaSearch(query: string): Promise<Offer[]> {
 }
 
 async function searchItem(db: SupabaseClient, item: any, search: any, watches: any[]) {
-  const query = String(search?.query || item.title || "").trim();
+  // Por defecto, el título sin lo que va entre paréntesis (los anuncios suelen ser más cortos)
+  const query = String(search?.query || String(item.title || "").replace(/\s*\([^)]*\)\s*/g, " ") || item.title || "").replace(/\s+/g, " ").trim();
   const words = keyWords(query);
   const editions = new Set<string>(watches.flatMap((w) => [...formatsIn(String(w.edition || ""))]));
   const found: Offer[] = [];
